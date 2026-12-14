@@ -89,7 +89,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
             <div><dt>Materials</dt><dd>Solid 925 sterling silver and moissanite</dd></div>
             <div><dt>Authenticity</dt><dd>Inspected by Jewelry Dept.</dd></div>
             <div><dt>Shipping</dt><dd>{product.price > 100 ? "Free standard shipping" : "$9.95 standard shipping"}</dd></div>
-            <div><dt>Returns</dt><dd>Eligible in-stock items: 30 days</dd></div>
+            <div><dt>Returns</dt><dd><Link href="/policies/returns" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>View return eligibility and instructions</Link></dd></div>
           </dl>
           <section className="careCard"><h2>Care instructions</h2><p>Store separately in a dry pouch. Avoid chlorine, harsh chemicals, and abrasive cleaners. Wipe gently with a soft jewelry cloth after wear.</p></section>
           <small>SKU: {product.sku || `JD-${product.id}`}</small>

@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { ensureAdminTables, getCheckoutEnabled, getSql } from "@/lib/admin";
 import { attachStripeSessionToReservation, releaseCheckoutReservation, reserveCheckoutInventory } from "@/lib/inventory";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { qualifiesForFreeStandardShipping } from "@/lib/shipping-policy";
 
 export async function POST(request: Request) {
   const limit = await checkRateLimit(request, "checkout", 20, 5 * 60);
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
   form.set("shipping_address_collection[allowed_countries][1]", "MX");
   form.set("allow_promotion_codes", "true");
   if (process.env.STRIPE_AUTOMATIC_TAX === "true") form.set("automatic_tax[enabled]", "true");
-  const freeShipping = merchandiseSubtotalCents > 10_000;
+  const freeShipping = qualifiesForFreeStandardShipping(merchandiseSubtotalCents);
   const standardShippingCents = Math.max(0, Number(process.env.STANDARD_SHIPPING_CENTS || 995));
   form.set("shipping_options[0][shipping_rate_data][type]", "fixed_amount");
   form.set("shipping_options[0][shipping_rate_data][fixed_amount][amount]", String(freeShipping ? 0 : standardShippingCents));

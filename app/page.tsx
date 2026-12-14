@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
+import { qualifiesForFreeStandardShipping } from "@/lib/shipping-policy";
+import { emptyBagSnapshot, fitBagToStock, getBagSnapshot, maxBagProducts, maxBagQuantity, readBag, saveBag, subscribeToBag } from "@/lib/storefront-bag";
 
 type Product = { id: number; name: string; description: string; price: number; inventory: number; image_url: string };
 type MetalQuote = { price?: number; pricePerGram?: number; live?: boolean; updatedAt?: string };
@@ -10,7 +12,11 @@ type GoldPricing = {
   metals?: { gold?: MetalQuote; silver?: MetalQuote };
   purity?: Record<string, number>;
   craftsmanship?: Record<string, { label?: string; perGram: number; minimum: number }>;
+  metalAllowancePercent?: number;
 };
+const minCustomGrams = 1;
+const maxCustomGrams = 1000;
+const serverBagSnapshot = () => emptyBagSnapshot;
 const shopCategories = ["ALL", "CHAINS", "BRACELETS", "EARRINGS", "RINGS", "PENDANTS", "SETS & WATCHES"] as const;
 function productCategory(name: string) {
   const value = name.toLowerCase();
@@ -41,7 +47,7 @@ const fallbackProducts: Product[] = [
 ];
 
 export default function Home() {
-  const [cartItems, setCartItems] = useState<number[]>([]);
+  const bagSnapshot = useSyncExternalStore(subscribeToBag, getBagSnapshot, serverBagSnapshot);
   const [cartOpen, setCartOpen] = useState(false);
   const [menu, setMenu] = useState(false);
   const [menuSuppressed, setMenuSuppressed] = useState(false);
@@ -52,7 +58,7 @@ export default function Home() {
   const [products, setProducts] = useState<Product[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [goldPricing, setGoldPricing] = useState<GoldPricing | null>(null);
-  const [customForm, setCustomForm] = useState({ name: "", email: "", phone: "", description: "", karat: "14K", grams: 10, stone: "Moissanite", complexity: "detailed" });
+  const [customForm, setCustomForm] = useState({ name: "", email: "", phone: "", description: "", karat: "14K", grams: "", stone: "Moissanite", complexity: "detailed" });
   const [customBusy, setCustomBusy] = useState(false);
   const [customMessage, setCustomMessage] = useState("");
   const [newsletterEmail, setNewsletterEmail] = useState("");
@@ -62,9 +68,14 @@ export default function Home() {
   const [shopSort, setShopSort] = useState("featured");
   const [availableOnly, setAvailableOnly] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const cartItems = fitBagToStock(readBag(bagSnapshot), products);
   const cart = cartItems.length;
-  const cartLines = products.map(product => ({ ...product, quantity: cartItems.filter(id => id === product.id).length })).filter(product => product.quantity > 0);
-  const cartTotal = cartLines.reduce((total, product) => total + product.price * product.quantity, 0);
+  const cartQuantities = new Map<number, number>();
+  for (const id of cartItems) cartQuantities.set(id, (cartQuantities.get(id) ?? 0) + 1);
+  const cartLines = products.map(product => ({ ...product, quantity: cartQuantities.get(product.id) ?? 0 })).filter(product => product.quantity > 0);
+  const cartSubtotalCents = cartLines.reduce((total, product) => total + Math.round(product.price * 100) * product.quantity, 0);
+  const cartTotal = cartSubtotalCents / 100;
+  const freeShipping = qualifiesForFreeStandardShipping(cartSubtotalCents);
   const featuredProduct = products[0] || fallbackProducts[0];
   const visibleProducts = products
     .filter(product => shopCategory === "ALL" || productCategory(product.name) === shopCategory)
@@ -72,14 +83,31 @@ export default function Home() {
     .sort((a, b) => shopSort === "price-low" ? a.price - b.price : shopSort === "price-high" ? b.price - a.price : shopSort === "name" ? a.name.localeCompare(b.name) : a.id - b.id);
 
   function addToBag(product: Product) {
-    setCartItems(items => [...items, product.id]);
+    const current = fitBagToStock(readBag(getBagSnapshot()), products);
+    const next = fitBagToStock([...current, product.id], products);
+    if (next.length === current.length) return;
+    saveBag(next);
     trackStoreEvent("add_to_cart", product.id, product.price);
+  }
+
+  function removeFromBag(productId: number) {
+    const current = fitBagToStock(readBag(getBagSnapshot()), products);
+    const index = current.indexOf(productId);
+    if (index !== -1) saveBag(current.filter((_, itemIndex) => itemIndex !== index));
+  }
+
+  function bagButtonLabel(product: Product) {
+    const quantity = cartQuantities.get(product.id) ?? 0;
+    if (product.inventory < 1) return "SOLD OUT";
+    if (quantity >= Math.min(product.inventory, maxBagQuantity)) return "IN BAG";
+    if (!quantity && cartQuantities.size >= maxBagProducts) return "BAG LIMIT REACHED";
+    return "ADD TO BAG";
   }
 
   useEffect(() => {
     fetch("/api/site-content").then(response => response.ok ? response.json() : null).then(content => {
       if (content?.assets) setSiteImages(current => ({ ...current, ...content.assets }));
-      if (Array.isArray(content?.products) && content.products.length) setProducts(content.products.map((product: Product) => ({ ...product, price: Number(product.price), inventory: Number(product.inventory) })));
+      if (Array.isArray(content?.products)) setProducts(content.products.map((product: Product) => ({ ...product, id: Number(product.id), price: Number(product.price), inventory: Number(product.inventory) })));
       setCheckoutEnabled(Boolean(content?.checkoutEnabled));
     }).catch(() => {}).finally(() => setCatalogLoading(false));
     const storageKey = "jd-session";
@@ -122,13 +150,20 @@ export default function Home() {
 
   async function submitCustomRequest(event: React.FormEvent) {
     event.preventDefault();
+    if (!validWeight) return setCustomMessage(`Enter an estimated weight between ${minCustomGrams} and ${maxCustomGrams} grams.`);
     setCustomBusy(true); setCustomMessage("");
-    const response = await fetch("/api/custom-quote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(customForm) });
-    const result = await response.json(); setCustomBusy(false);
-    if (!response.ok) return setCustomMessage(result.error || "Your request could not be sent.");
-    trackStoreEvent("custom_request", undefined, Number(result.request?.estimated_total || 0));
-    setCustomMessage(`Request #${result.request.id} received. No payment was taken. We will review and approve your final quote.`);
-    setCustomForm(current => ({ ...current, description: "" }));
+    try {
+      const response = await fetch("/api/custom-quote", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...customForm, grams: weightGrams }) });
+      const result = await response.json();
+      if (!response.ok) return setCustomMessage(result.error || "Your request could not be sent.");
+      trackStoreEvent("custom_request", undefined, Number(result.request?.estimated_total || 0));
+      setCustomMessage(`Request #${result.request.id} received. No payment was taken. We will review and approve your final quote.`);
+      setCustomForm(current => ({ ...current, description: "", grams: "" }));
+    } catch {
+      setCustomMessage("We couldn't confirm your request. Please try again in a moment.");
+    } finally {
+      setCustomBusy(false);
+    }
   }
 
   async function joinNewsletter(event: React.FormEvent) {
@@ -153,10 +188,11 @@ export default function Home() {
   const gold14KPerGram = goldPerGram * Number(goldPricing?.purity?.["14K"] || 0.585);
   const purity = Number(goldPricing?.purity?.[customForm.karat] || 0);
   const craft = goldPricing?.craftsmanship?.[customForm.complexity];
-  const metalCost = spot ? (spot / 31.1034768) * Number(customForm.grams) * purity : 0;
-  const metalAllowance = metalCost * 0.15;
-  const craftCost = craft ? Math.max(Number(craft.minimum), Number(customForm.grams) * Number(craft.perGram)) : 0;
-  const customEstimate = Math.ceil((metalCost + metalAllowance + craftCost) / 5) * 5;
+  const weightGrams = Number(customForm.grams);
+  const validWeight = Number.isFinite(weightGrams) && weightGrams >= minCustomGrams && weightGrams <= maxCustomGrams;
+  const customEstimate = validWeight && goldPerGram > 0 && purity > 0 && craft
+    ? Math.ceil((goldPerGram * weightGrams * purity * (1 + (goldPricing?.metalAllowancePercent ?? 15) / 100) + Math.max(craft.minimum, weightGrams * craft.perGram)) / 5) * 5
+    : 0;
   const formatMarketPrice = (value: unknown, digits = 2) => {
     const price = Number(value);
     return Number.isFinite(price) && price > 0
@@ -232,7 +268,7 @@ export default function Home() {
           <div className="inventoryMaterial"><b>SOLID 925 STERLING SILVER</b><span>MOISSANITE STONES</span></div>
           <div className="buyRow">
             <div><small>FROM</small><strong>{catalogLoading ? "—" : "$" + featuredProduct.price.toLocaleString()}</strong></div>
-            <button disabled={catalogLoading || featuredProduct.inventory < 1} onClick={() => addToBag(featuredProduct)}>{catalogLoading ? "LOADING INVENTORY…" : featuredProduct.inventory < 1 ? "SOLD OUT" : "ADD TO BAG"}</button>
+            <button disabled={catalogLoading || bagButtonLabel(featuredProduct) !== "ADD TO BAG"} onClick={() => addToBag(featuredProduct)}>{catalogLoading ? "LOADING INVENTORY…" : bagButtonLabel(featuredProduct)}</button>
           </div>
           <div className="assurances"><span>✓ CERTIFIED STONES</span><span>✓ HAND-SET QUALITY</span></div>
         </div>
@@ -271,7 +307,7 @@ export default function Home() {
               </Link>
               <div className="cardTop"><h3><Link href={`/products/${product.id}`}>{product.name}</Link></h3><strong>${product.price.toLocaleString()}</strong></div>
               <p className="cardSpec">{productSpec(product.name)}</p>
-              <button aria-label={`Add ${product.name} to bag`} disabled={product.inventory < 1} onClick={() => addToBag(product)}>{product.inventory < 1 ? "SOLD OUT" : "ADD TO BAG"} <span>{product.inventory > 0 ? "→" : ""}</span></button>
+              <button aria-label={bagButtonLabel(product) === "ADD TO BAG" ? `Add ${product.name} to bag` : `${product.name}: ${bagButtonLabel(product).toLowerCase()}`} disabled={bagButtonLabel(product) !== "ADD TO BAG"} onClick={() => addToBag(product)}>{bagButtonLabel(product)} {bagButtonLabel(product) === "ADD TO BAG" && <span>→</span>}</button>
             </article>
           ))}
           {!catalogLoading && !visibleProducts.length && <div className="emptyCollection"><b>No pieces match those filters.</b><button type="button" onClick={() => { setShopCategory("ALL"); setAvailableOnly(false); }}>RESET</button></div>}
@@ -330,12 +366,15 @@ export default function Home() {
         <form className="customQuoteForm" onSubmit={submitCustomRequest}>
           <div className="customFields"><label>Name<input required value={customForm.name} onChange={event => setCustomForm({...customForm, name:event.target.value})} /></label><label>Email<input type="email" required value={customForm.email} onChange={event => setCustomForm({...customForm, email:event.target.value})} /></label></div>
           <div className="customFields"><label>Phone<input value={customForm.phone} onChange={event => setCustomForm({...customForm, phone:event.target.value})} /></label><label>Gold purity<select value={customForm.karat} onChange={event => setCustomForm({...customForm, karat:event.target.value})}><option>10K</option><option>14K</option><option>18K</option><option>24K</option></select></label></div>
-          <label>Craftsmanship<select value={customForm.complexity} onChange={event => setCustomForm({...customForm, complexity:event.target.value})}><option value="classic">Classic / simple — $150 minimum</option><option value="detailed">Detailed custom — $250 minimum</option><option value="pave">Pavé / stone intensive — $400 minimum</option></select></label>
+          <div className="customFields">
+            <label>Estimated weight (grams)<input type="number" inputMode="decimal" min={minCustomGrams} max={maxCustomGrams} step="0.01" required value={customForm.grams} onChange={event => setCustomForm(current => ({ ...current, grams: event.target.value }))} placeholder="e.g. 10" /></label>
+            <label>Craftsmanship<select value={customForm.complexity} onChange={event => setCustomForm({...customForm, complexity:event.target.value})}><option value="classic">Classic / simple — $150 minimum</option><option value="detailed">Detailed custom — $250 minimum</option><option value="pave">Pavé / stone intensive — $400 minimum</option></select></label>
+          </div>
           <label>Stone choice<select value={customForm.stone} onChange={event => setCustomForm({...customForm, stone:event.target.value})}><option>No stones</option><option>Moissanite</option><option>Lab diamond</option><option>Natural diamond</option></select></label>
           <label>Describe the piece<textarea required value={customForm.description} onChange={event => setCustomForm({...customForm, description:event.target.value})} placeholder="Piece type, dimensions, stones, and any notes for the design." /></label>
-          <div className="estimateBox"><span>ESTIMATED CUSTOM GOLD TOTAL</span><strong>{customEstimate ? "$" + customEstimate.toLocaleString() : "—"}</strong><small>Includes estimated metal value, sourcing allowance, and craftsmanship. Final review may adjust pricing. </small></div>
+          <div className="estimateBox" aria-live="polite"><span>ESTIMATED CUSTOM GOLD TOTAL</span><strong>{customEstimate ? "$" + customEstimate.toLocaleString() : "—"}</strong><small>{!validWeight ? "Enter an estimated weight from 1 to 1,000 grams to calculate a quote." : "Includes estimated metal value, sourcing allowance, and craftsmanship. Final review may adjust pricing."}</small></div>
           <button className="primary" disabled={customBusy}>{customBusy ? "SENDING REQUEST…" : "REQUEST MANAGEMENT APPROVAL →"}</button>
-          {customMessage && <p className="customMessage">{customMessage}</p>}
+          {customMessage && <p className="customMessage" role="status">{customMessage}</p>}
         </form>
       </section>
 
@@ -351,7 +390,7 @@ export default function Home() {
             <div><span className="metalSymbol">AU</span><p>GOLD <small>XAU</small></p></div>
             <strong>{formatMarketPrice(goldMarket?.price)}</strong>
             <p>PER TROY OUNCE</p>
-            <div className="metalQuoteFoot"><div className="goldKaratPrices" aria-label="Gold market value per gram by karat"><b>24K {formatMarketPrice(goldPerGram)} / G</b><b>14K {formatMarketPrice(gold14KPerGram)} / G</b></div></div>
+            <div className="metalQuoteFoot"><div className="goldKaratPrices" aria-label="Gold market value per gram by karat"><b>24K {formatMarketPrice(goldPerGram)} / G</b><b>14K {formatMarketPrice(gold14KPerGram)} / G</b><b>10K {formatMarketPrice(gold10KPerGram)} / G</b></div></div>
           </article>
           <article className="silverQuote">
             <div><span className="metalSymbol">AG</span><p>SILVER <small>XAG</small></p></div>
@@ -379,12 +418,12 @@ export default function Home() {
           <div className="cartLines">
             {cartLines.map(product => <article key={product.id}>
               <img src={product.image_url || siteImages.featured} alt="" loading="lazy" decoding="async" />
-              <div><h3>{product.name}</h3><p>Quantity {product.quantity}</p><button onClick={() => setCartItems(items => { const index = items.indexOf(product.id); return index < 0 ? items : items.filter((id, itemIndex) => itemIndex !== index); })}>REMOVE</button></div>
+              <div><h3>{product.name}</h3><p>Quantity {product.quantity}</p><button onClick={() => removeFromBag(product.id)}>REMOVE</button></div>
               <strong>${(product.price * product.quantity).toLocaleString()}</strong>
             </article>)}
           </div>
-          <div className="cartTotal"><span>Estimated total</span><strong>${cartTotal.toLocaleString()}</strong></div>
-          <p className="cartNote">{cartTotal >= 100 ? "✓ Free standard shipping applied. Taxes are calculated at checkout." : cartTotal === 0 ? "Free standard shipping on orders of $100 or more." : "Shipping and taxes are calculated at checkout."}</p>
+          <div className="cartTotal"><span>Merchandise subtotal</span><strong>${cartTotal.toLocaleString()}</strong></div>
+          <p className="cartNote">{freeShipping ? "✓ Free standard shipping applied. Taxes are calculated at checkout." : cart === 0 ? "Free standard shipping on merchandise totals over $100." : "Shipping and taxes are calculated at checkout. Free standard shipping on merchandise totals over $100."}</p>
           {checkoutError && <p className="cartError">{checkoutError}</p>}
           <div className="cartActions"><button className="continueShopping" onClick={() => setCartOpen(false)}>CONTINUE SHOPPING</button><button className="cartCheckout" onClick={startCheckout} disabled={checkoutBusy || cart < 1 || !checkoutEnabled}>{checkoutBusy ? "CHECKING OUT…" : checkoutEnabled ? "SECURE CHECKOUT →" : "CHECKOUT COMING SOON"}</button></div>
         </aside>
