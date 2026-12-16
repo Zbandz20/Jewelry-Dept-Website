@@ -73,6 +73,18 @@ footer > .wordmark > img {
   padding-bottom: 32px;
 }
 
+.featuredShopLink { display: none; }
+
+/* Keep actions level across each row, even when a title needs another line. */
+.productGrid > .card:not(.cardSkeleton) {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.productGrid > .card:not(.cardSkeleton) > .cardSpec { margin-bottom: 13px !important; }
+.productGrid > .card:not(.cardSkeleton) > button { margin-top: auto; flex-shrink: 0; }
+
 @media (max-width: 900px) {
   .nav {
     min-height: 92px !important;
@@ -106,10 +118,60 @@ footer > .wordmark > img {
   }
 
   .featured .productVisual {
-    min-height: 260px !important;
+    height: clamp(270px, calc(100vw - 26px), 420px);
+    min-height: 0 !important;
+  }
+
+  .featured .productVisual img {
+    position: absolute;
+    inset: 0;
+    object-position: center 53%;
   }
 
   .featured .featuredInfo {
-    padding: 30px 20px !important;
+    padding: 16px 18px 24px !important;
   }
+
+  .featuredInfo > .featuredEyebrow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: 0 0 4px;
+    line-height: 1.35;
+  }
+
+  .featuredShopLink {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 11px;
+    border: 1px solid rgba(127,196,232,.48);
+    border-radius: 999px;
+    color: #b9dff1;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    white-space: nowrap;
+  }
+
+  .featuredShopLink:hover { color: #fff; }
+  .featuredShopLink:focus-visible { outline: 2px solid var(--shopify-blue); outline-offset: 2px; }
+  .featured .featuredInfo h2 { font-size: clamp(30px, 8.5vw, 38px); }
+  .featuredInfo > p:not(.featuredEyebrow) { line-height: 1.6; }
+  .featured .inventoryMaterial { margin: 14px 0 0; }
+  .featured .inventoryMaterial :is(b, span) { padding: 7px 10px; letter-spacing: .06em; }
+  .featured .buyRow { flex-direction: row; align-items: center; gap: 12px; margin-top: 14px; }
+  .featured .buyRow button { width: auto; min-height: 44px; padding: 12px 14px; }
+  .featured .assurances { margin-top: 13px; }
+
+  .trustStrip span,.trustStrip a {
+    padding: 8px 6px;
+    font-size: 9px;
+    line-height: 1.35;
+    letter-spacing: .04em;
+  }
+
+  .productGrid .cardImage span { font-size: 9px; font-weight: 700; }
 }

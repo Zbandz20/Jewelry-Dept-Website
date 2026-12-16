@@ -262,7 +262,10 @@ export default function Home() {
           <span className="dropTag">DROP 05 · LIMITED</span>
         </div>
         <div className="featuredInfo">
-          <p className="eyebrow">FEATURED — THE DROP</p>
+          <p className="eyebrow featuredEyebrow">
+            <span>FEATURED — THE DROP</span>
+            <a className="featuredShopLink" href="#pieces" aria-label="Shop all jewelry" onClick={() => { setShopCategory("ALL"); setAvailableOnly(false); }}>SHOP ALL <span aria-hidden="true">→</span></a>
+          </p>
           <h2>{catalogLoading ? "Loading the latest drop…" : featuredProduct.name}</h2>
           <p>{catalogLoading ? "Checking current inventory and pricing." : featuredProduct.description || "Hand-finished jewelry, made to stand out."}</p>
           <div className="inventoryMaterial"><b>SOLID 925 STERLING SILVER</b><span>MOISSANITE STONES</span></div>
