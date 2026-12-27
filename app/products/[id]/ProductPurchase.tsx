@@ -14,7 +14,8 @@ function storefrontSession() {
 }
 
 function track(eventName: "product_view" | "checkout_start", productId: number, amount: number) {
-  const sessionId = storefrontSession();
+  let sessionId: string;
+  try { sessionId = storefrontSession(); } catch { return; }
   fetch("/api/track", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -39,22 +40,26 @@ export default function ProductPurchase({
   useEffect(() => { track("product_view", id, price); }, [id, price]);
 
   async function buyNow() {
-    if (!checkoutEnabled) return;
+    if (!checkoutEnabled || busy) return;
     setBusy(true);
     setMessage("");
     track("checkout_start", id, price);
-    const response = await fetch("/api/checkout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items: [{ id, quantity: 1 }] }),
-    });
-    const result = await response.json();
-    if (!response.ok || !result.url) {
+    try {
+      const response = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [{ id, quantity: 1 }] }),
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.url !== "string" || !result.url.startsWith("https://")) {
+        return setMessage(result.error || "Secure checkout could not open.");
+      }
+      window.location.assign(result.url);
+    } catch {
+      setMessage("Checkout could not connect. Please try again.");
+    } finally {
       setBusy(false);
-      setMessage(result.error || "Secure checkout could not open.");
-      return;
     }
-    window.location.assign(result.url);
   }
 
   return (

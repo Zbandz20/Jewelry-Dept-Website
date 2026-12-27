@@ -3,21 +3,24 @@ import { ensureAdminTables, getCheckoutEnabled, getSql } from "@/lib/admin";
 import { attachStripeSessionToReservation, releaseCheckoutReservation, reserveCheckoutInventory } from "@/lib/inventory";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 import { qualifiesForFreeStandardShipping } from "@/lib/shipping-policy";
+import { hasLiveStripeConfiguration, isLiveStripeKey } from "@/lib/stripe-mode";
 
 export async function POST(request: Request) {
   const limit = await checkRateLimit(request, "checkout", 20, 5 * 60);
   if (!limit.allowed) return rateLimitResponse(limit.retryAfter);
   if (!(await getCheckoutEnabled())) return Response.json({ error: "Checkout is not open yet." }, { status: 503 });
   const secret = process.env.STRIPE_SECRET_KEY;
-  if (!secret) return Response.json({ error: "Checkout is being connected." }, { status: 503 });
+  if (!isLiveStripeKey(secret) || !hasLiveStripeConfiguration()) return Response.json({ error: "Checkout is being connected." }, { status: 503 });
 
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") return Response.json({ error: "Your bag could not be read." }, { status: 400 });
   const requested = Array.isArray(body.items) ? body.items.slice(0, 20) : [];
   const quantities = new Map<number, number>();
   for (const item of requested) {
+    if (!item || typeof item !== "object") continue;
     const id = Number(item.id);
-    const quantity = Math.max(1, Math.min(10, Number(item.quantity) || 1));
-    if (Number.isInteger(id)) quantities.set(id, Math.min(10, (quantities.get(id) || 0) + quantity));
+    const quantity = Math.max(1, Math.min(10, Math.floor(Number(item.quantity) || 1)));
+    if (Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647) quantities.set(id, Math.min(10, (quantities.get(id) || 0) + quantity));
   }
   if (!quantities.size) return Response.json({ error: "Your bag is empty." }, { status: 400 });
 

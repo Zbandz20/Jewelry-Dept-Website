@@ -1,4 +1,6 @@
 import { ensureAdminTables, getCheckoutEnabled, getSql, isAdmin, setCheckoutEnabled, verifyAdminPassword } from "@/lib/admin";
+import { hasLiveStripeConfiguration } from "@/lib/stripe-mode";
+import { isSameOriginAdminRequest } from "@/lib/admin-origin";
 
 const shopifyStorefrontProducts = [
   ["6mm Moissanite Cuban Bracelet",250,"AAD37993-02AD-4948-BF25-D7A330AC1D91.jpg?v=1772470224",true],
@@ -46,14 +48,15 @@ export async function GET() {
   const orders = await sql`SELECT * FROM jd_orders ORDER BY created_at DESC LIMIT 25`;
   const assets = await sql`SELECT id, label, data_url, updated_at FROM jd_assets ORDER BY id`;
   const customRequests = await sql`SELECT * FROM jd_custom_requests ORDER BY created_at DESC LIMIT 100`;
-  const stripeReady = Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET);
+  const stripeReady = hasLiveStripeConfiguration();
   const stripeTestReady = Boolean(process.env.STRIPE_TEST_SECRET_KEY?.startsWith("sk_test_") && process.env.STRIPE_TEST_WEBHOOK_SECRET?.startsWith("whsec_"));
   const emailReady = Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM && (process.env.ADMIN_EMAIL || process.env.SHIP_FROM_EMAIL));
   const shippoReady = Boolean(process.env.SHIPPO_API_TOKEN && process.env.SHIP_FROM_NAME && process.env.SHIP_FROM_STREET1 && process.env.SHIP_FROM_CITY && process.env.SHIP_FROM_STATE && process.env.SHIP_FROM_ZIP);
-  return Response.json({ summary, products, orders, assets, customRequests, checkoutEnabled: await getCheckoutEnabled(), stripeReady, stripeTestReady, emailReady, shippoReady });
+  return Response.json({ summary, products, orders, assets, customRequests, checkoutEnabled: await getCheckoutEnabled(), stripeReady, stripeTestReady, emailReady, shippoReady }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
+  if (!isSameOriginAdminRequest(request)) return Response.json({ error: "Invalid request origin." }, { status: 403 });
   if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
   await ensureAdminTables();
   const sql = getSql();
@@ -145,7 +148,8 @@ export async function POST(request: Request) {
             fraud_review_status = 'approved',
             fulfillment_hold = FALSE,
             status = CASE WHEN test_order THEN 'security_test_approved' WHEN status = 'review_required' THEN 'paid' ELSE status END
-          WHERE id = ${id} AND fraud_review_status = 'pending'
+          WHERE id = ${id} AND fraud_review_status = 'pending' AND fulfillment_hold = TRUE
+            AND status IN ('review_required', 'security_test_review')
           RETURNING *
         `
       : await sql`
@@ -156,7 +160,8 @@ export async function POST(request: Request) {
             fraud_review_status = 'rejected',
             fulfillment_hold = TRUE,
             status = 'fraud_rejected'
-          WHERE id = ${id} AND fraud_review_status = 'pending'
+          WHERE id = ${id} AND fraud_review_status = 'pending' AND fulfillment_hold = TRUE
+            AND status IN ('review_required', 'security_test_review')
           RETURNING *
         `;
     if (!order) return Response.json({ error: "This order was already reviewed or could not be found." }, { status: 409 });
@@ -184,10 +189,11 @@ export async function POST(request: Request) {
     return Response.json({ customRequest });
   }
   if (body.type === "checkout-toggle") {
-    if (Boolean(body.enabled) && (!process.env.STRIPE_SECRET_KEY || !process.env.STRIPE_WEBHOOK_SECRET)) {
-      return Response.json({ error: "Connect Stripe before activating checkout." }, { status: 400 });
+    if (typeof body.enabled !== "boolean") return Response.json({ error: "Choose a valid checkout setting." }, { status: 400 });
+    if (body.enabled && !hasLiveStripeConfiguration()) {
+      return Response.json({ error: "Configure a live Stripe key and a separate live webhook before activating checkout." }, { status: 400 });
     }
-    await setCheckoutEnabled(Boolean(body.enabled));
+    await setCheckoutEnabled(body.enabled);
     return Response.json({ ok: true });
   }
   return Response.json({ error: "Unknown action" }, { status: 400 });

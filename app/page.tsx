@@ -34,7 +34,8 @@ function productSpec(name: string) {
   return ["SOLID 925 SILVER", "MOISSANITE", width].filter(Boolean).join(" · ");
 }
 function trackStoreEvent(eventName: "product_view" | "add_to_cart" | "checkout_start" | "newsletter_signup" | "custom_request", productId?: number, amount?: number) {
-  const sessionId = sessionStorage.getItem("jd-session") || "";
+  let sessionId = "";
+  try { sessionId = sessionStorage.getItem("jd-session") || ""; } catch { return; }
   if (!sessionId) return;
   fetch("/api/track", {
     method: "POST",
@@ -110,10 +111,12 @@ export default function Home() {
       if (Array.isArray(content?.products)) setProducts(content.products.map((product: Product) => ({ ...product, id: Number(product.id), price: Number(product.price), inventory: Number(product.inventory) })));
       setCheckoutEnabled(Boolean(content?.checkoutEnabled));
     }).catch(() => {}).finally(() => setCatalogLoading(false));
-    const storageKey = "jd-session";
-    let sessionId = sessionStorage.getItem(storageKey);
-    if (!sessionId) { sessionId = crypto.randomUUID(); sessionStorage.setItem(storageKey, sessionId); }
-    fetch("/api/track", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId }) }).catch(() => {});
+    try {
+      const storageKey = "jd-session";
+      let sessionId = sessionStorage.getItem(storageKey);
+      if (!sessionId) { sessionId = crypto.randomUUID(); sessionStorage.setItem(storageKey, sessionId); }
+      fetch("/api/track", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId }) }).catch(() => {});
+    } catch { /* Analytics must not block shopping or load of the metals feed. */ }
     const refreshMetals = () => fetch("/api/custom-quote")
       .then(response => response.ok ? response.json() : null)
       .then(result => { if (result) setGoldPricing(result); })
@@ -133,19 +136,25 @@ export default function Home() {
   }, [menu]);
 
   async function startCheckout() {
+    if (checkoutBusy) return;
     setCheckoutError("");
     if (!checkoutEnabled) return setCheckoutError("Checkout is opening soon.");
     trackStoreEvent("checkout_start", undefined, cartTotal);
     const counts = cartItems.reduce<Record<number, number>>((all, id) => ({ ...all, [id]: (all[id] || 0) + 1 }), {});
     setCheckoutBusy(true);
-    const response = await fetch("/api/checkout", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items: Object.entries(counts).map(([id, quantity]) => ({ id: Number(id), quantity })) }),
-    });
-    const result = await response.json();
-    setCheckoutBusy(false);
-    if (!response.ok) return setCheckoutError(result.error || "Checkout could not start.");
-    window.location.assign(result.url);
+    try {
+      const response = await fetch("/api/checkout", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: Object.entries(counts).map(([id, quantity]) => ({ id: Number(id), quantity })) }),
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.url !== "string" || !result.url.startsWith("https://")) return setCheckoutError(result.error || "Checkout could not start.");
+      window.location.assign(result.url);
+    } catch {
+      setCheckoutError("Checkout could not connect. Your bag is saved; please try again.");
+    } finally {
+      setCheckoutBusy(false);
+    }
   }
 
   async function submitCustomRequest(event: React.FormEvent) {

@@ -23,6 +23,7 @@ type DashboardData = {
     label_url?: string;
     tracking_number?: string;
     tracking_url?: string;
+    shippo_purchase_state?: string;
     fraud_risk_level?: "normal" | "elevated" | "highest" | "not_assessed";
     fraud_risk_score?: number | null;
     fraud_signals?: string[];
@@ -46,6 +47,8 @@ export default function AdminPhotos() {
   const [tab, setTab] = useState("overview");
   const [saving, setSaving] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [questionPassword, setQuestionPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordMessage, setPasswordMessage] = useState("");
   const [recoveryMode, setRecoveryMode] = useState(false);
@@ -64,6 +67,7 @@ export default function AdminPhotos() {
   async function load() {
     const response = await fetch("/api/admin/dashboard", { cache: "no-store" });
     if (response.ok) setData(await response.json());
+    if (response.status === 401) setData(null);
   }
   useEffect(() => {
     const initialTimer = window.setTimeout(() => void load(), 0);
@@ -90,7 +94,19 @@ export default function AdminPhotos() {
     event.preventDefault();
     const response = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }) });
     if (!response.ok) return setError("That password didn’t work.");
-    setError(""); await load();
+    setError(""); setPassword(""); await load();
+  }
+
+  async function signOut() {
+    setSaving("logout");
+    try {
+      const response = await fetch("/api/admin/logout", { method: "POST" });
+      if (!response.ok) throw new Error("Sign out failed");
+      window.location.replace("/admin/photos");
+    } catch {
+      setError("Sign out could not complete. Please try again.");
+      setSaving("");
+    }
   }
 
   async function saveProduct(product: DashboardData["products"][number]) {
@@ -134,13 +150,13 @@ export default function AdminPhotos() {
     setSaving("password");
     const response = await fetch("/api/admin/password", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ newPassword }),
+      body: JSON.stringify({ currentPassword, newPassword }),
     });
     const result = await response.json();
     setSaving("");
     if (!response.ok) return setPasswordMessage(result.error || "Password could not be changed.");
-    setNewPassword(""); setConfirmPassword("");
-    setPasswordMessage("Password updated successfully.");
+    setNewPassword(""); setConfirmPassword(""); setCurrentPassword("");
+    setError("Password updated. Sign in with your new password."); setData(null);
   }
 
   async function startRecovery() {
@@ -178,11 +194,11 @@ export default function AdminPhotos() {
     setSecurityMessage("");
     const response = await fetch("/api/admin/security", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ question: securityQuestion, answer: securityAnswer }),
+      body: JSON.stringify({ currentPassword: questionPassword, question: securityQuestion, answer: securityAnswer }),
     });
     const result = await response.json();
     if (!response.ok) return setSecurityMessage(result.error || "Security question could not be saved.");
-    setSecurityAnswer("");
+    setSecurityAnswer(""); setQuestionPassword("");
     setSecurityMessage("Security question saved successfully.");
   }
 
@@ -210,15 +226,23 @@ export default function AdminPhotos() {
 
   async function createLabel(orderId: number) {
     setSaving(`label-${orderId}`); setError("");
-    const quoteResponse = await fetch("/api/admin/shipping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "quote", orderId }) });
-    const quote = await quoteResponse.json();
-    if (!quoteResponse.ok) { setSaving(""); return setError(quote.error || "Shipping rates are not available."); }
-    const approved = window.confirm(`Buy a ${quote.provider} ${quote.service} label for $${Number(quote.amount).toFixed(2)}?`);
-    if (!approved) { setSaving(""); return; }
-    const buyResponse = await fetch("/api/admin/shipping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "purchase", orderId, rateId: quote.rateId }) });
-    const result = await buyResponse.json(); setSaving("");
-    if (!buyResponse.ok) return setError(result.error || "The label could not be purchased.");
-    await load(); window.open(result.labelUrl, "_blank", "noopener,noreferrer");
+    try {
+      const quoteResponse = await fetch("/api/admin/shipping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "quote", orderId }) });
+      const quote = await quoteResponse.json();
+      if (!quoteResponse.ok) return setError(quote.error || "Shipping rates are not available.");
+      if (quote.alreadyPurchased) { await load(); return; }
+      if (!window.confirm(`Buy a ${quote.provider} ${quote.service} label for $${Number(quote.amount).toFixed(2)}?`)) return;
+      const buyResponse = await fetch("/api/admin/shipping", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "purchase", orderId, rateId: quote.rateId }) });
+      const result = await buyResponse.json();
+      await load();
+      if (!buyResponse.ok || !result.labelUrl) return setError(result.error || "The label could not be purchased.");
+      window.open(result.labelUrl, "_blank", "noopener,noreferrer");
+    } catch {
+      setError("Could not confirm the shipping request. Check the order in Shippo before trying again.");
+      await load().catch(() => {});
+    } finally {
+      setSaving("");
+    }
   }
 
   async function reviewFraudOrder(id: number, decision: "approve" | "reject") {
@@ -272,7 +296,7 @@ export default function AdminPhotos() {
         <span className="adminFlag"><i></i><i></i><i></i></span>
         <p>JEWELRY DEPT.</p><h1>Management<br /><em>access.</em></h1>
         <label htmlFor="password">Dashboard password</label>
-        <input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoFocus />
+        <input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" maxLength={512} required autoFocus />
         {error && <small>{error}</small>}
         <button>ENTER DASHBOARD</button>
         <button className="textButton" type="button" onClick={startRecovery} disabled={saving === "recovery"}>{saving === "recovery" ? "CHECKING RECOVERY…" : "FORGOT PASSWORD?"}</button>
@@ -291,6 +315,7 @@ export default function AdminPhotos() {
         <div className="adminBrand"><span className="adminFlag"><i></i><i></i><i></i></span><b>JEWELRY<br />DEPT.</b></div>
         <nav>{["overview", "inventory", "photos", "orders", "custom requests", "checkout", "security"].map((item) => <button className={tab === item ? "active" : ""} onClick={() => setTab(item)} key={item}>{item}</button>)}</nav>
         <a href="/" target="_blank">VIEW STOREFRONT ↗</a>
+        <button className="adminSignOut" disabled={saving === "logout"} onClick={signOut}>{saving === "logout" ? "SIGNING OUT…" : "SIGN OUT"}</button>
       </aside>
       <section className="adminMain">
         <header><div><p>CONTROL ROOM</p><h1>{tab}</h1></div><div className="live"><span></span>{data.summary.live_visitors} LIVE NOW</div></header>
@@ -334,8 +359,9 @@ export default function AdminPhotos() {
           {data.orders.length ? <div className="orderReviewList">{data.orders.map(order => {
             const riskLevel = order.fraud_risk_level || "not_assessed";
             const riskSignals = Array.isArray(order.fraud_signals) ? order.fraud_signals : [];
-            const pendingReview = Boolean(order.fulfillment_hold && order.fraud_review_status === "pending");
-            const blocked = Boolean(order.test_order || order.fraud_review_status === "rejected" || order.fraud_review_status === "disputed");
+            const pendingReview = Boolean(order.fulfillment_hold && order.fraud_review_status === "pending" && ["review_required", "security_test_review"].includes(order.status));
+            const blocked = Boolean(order.test_order || order.fulfillment_hold || ["rejected", "disputed"].includes(order.fraud_review_status ?? "") || (!order.label_url && !["paid", "ready_to_ship"].includes(order.status)) || ["cancelled", "refunded", "disputed", "fraud_rejected"].includes(order.status));
+            const labelInReview = ["purchasing", "needs_review"].includes(order.shippo_purchase_state ?? "");
             const billingAddress = formatAddress(order.billing_address);
             const shippingAddress = formatAddress(order.shipping_address);
             const addressStatus = order.address_match_status || "not_checked";
@@ -358,7 +384,7 @@ export default function AdminPhotos() {
                   <button disabled={saving === `fraud-${order.id}`} onClick={() => reviewFraudOrder(order.id, "approve")}>APPROVE FULFILLMENT</button>
                   <button className="fraudReject" disabled={saving === `fraud-${order.id}`} onClick={() => reviewFraudOrder(order.id, "reject")}>MARK SUSPECTED FRAUD</button>
                 </div> : blocked ? <small className="blockedOrder">{order.test_order ? "TEST ORDER · SHIPPING IS PERMANENTLY DISABLED" : "DO NOT SHIP · Handle any refund or dispute directly in Stripe."}</small> : <span className="labelActions">
-                  {order.label_url ? <a href={order.label_url} target="_blank">PRINT LABEL</a> : <button disabled={saving === `label-${order.id}`} onClick={() => createLabel(order.id)}>{saving === `label-${order.id}` ? "LOADING…" : "GET LABEL"}</button>}
+                  {order.label_url ? <a href={order.label_url} target="_blank" rel="noopener noreferrer">PRINT LABEL</a> : labelInReview ? <small className="blockedOrder">CHECK SHIPPO · A duplicate purchase is blocked.</small> : <button disabled={saving === `label-${order.id}`} onClick={() => createLabel(order.id)}>{saving === `label-${order.id}` ? "LOADING…" : "GET LABEL"}</button>}
                   {order.tracking_number && <small>{order.tracking_number}</small>}
                 </span>}
               </div>
@@ -385,13 +411,13 @@ export default function AdminPhotos() {
         </div>}
 
         {tab === "checkout" && <div className="adminPanel checkoutPanel">
-          <div className="panelHead"><div><p>STRIPE CHECKOUT</p><h2>Payment activation</h2></div><span>{data.stripeReady ? "Stripe is connected" : "Stripe connection required"}</span></div>
+          <div className="panelHead"><div><p>STRIPE CHECKOUT</p><h2>Payment activation</h2></div><span>{data.stripeReady ? "Live Stripe settings are present" : "Live Stripe setup required"}</span></div>
           <div className="checkoutStatus">
             <div><span className={data.checkoutEnabled ? "statusOn" : "statusOff"}></span><div><b>{data.checkoutEnabled ? "CHECKOUT IS LIVE" : "CHECKOUT IS OFF"}</b><p>{data.checkoutEnabled ? "Customers can complete purchases." : "No customer payments can be accepted yet."}</p></div></div>
-            <button onClick={toggleCheckout} disabled={!data.stripeReady || saving === "checkout"}>{saving === "checkout" ? "UPDATING…" : data.checkoutEnabled ? "TURN OFF CHECKOUT" : "ACTIVATE CHECKOUT"}</button>
+            <button onClick={toggleCheckout} disabled={(!data.stripeReady && !data.checkoutEnabled) || saving === "checkout"}>{saving === "checkout" ? "UPDATING…" : data.checkoutEnabled ? "TURN OFF CHECKOUT" : "ACTIVATE CHECKOUT"}</button>
           </div>
           <div className="launchChecklist">
-            <div className={data.stripeReady ? "ready" : "missing"}><span>{data.stripeReady ? "✓" : "!"}</span><p><b>PAYMENTS</b><small>{data.stripeReady ? "Stripe key and webhook connected" : "Stripe key and webhook required"}</small></p></div>
+            <div className={data.stripeReady ? "ready" : "missing"}><span>{data.stripeReady ? "✓" : "!"}</span><p><b>PAYMENTS</b><small>{data.stripeReady ? "Live key and webhook configured; verify delivery in Stripe" : "Live Stripe key and webhook required"}</small></p></div>
             <div className={data.shippoReady ? "ready" : "missing"}><span>{data.shippoReady ? "✓" : "!"}</span><p><b>SHIPPING</b><small>{data.shippoReady ? "Shippo and return address connected" : "Shippo or return address incomplete"}</small></p></div>
             <div className={data.emailReady ? "ready" : "missing"}><span>{data.emailReady ? "✓" : "!"}</span><p><b>EMAIL</b><small>{data.emailReady ? "Customer messages connected" : "Resend email connection required"}</small></p></div>
           </div>
@@ -402,19 +428,21 @@ export default function AdminPhotos() {
 
         {tab === "security" && <div className="securityStack">
         <div className="adminPanel securityPanel">
-          <div className="panelHead"><div><p>MANAGEMENT ACCESS</p><h2>Set a new password</h2></div><span>Your password is encrypted before storage</span></div>
+          <div className="panelHead"><div><p>MANAGEMENT ACCESS</p><h2>Set a new password</h2></div><span>Changing it signs out all dashboard sessions</span></div>
           <form onSubmit={changePassword}>
-            <label>New password<input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} required minLength={12} autoComplete="new-password" /></label>
-            <label>Confirm new password<input type="password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required minLength={12} autoComplete="new-password" /></label>
+            <label>Current password<input type="password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required maxLength={512} autoComplete="current-password" /></label>
+            <label>New password<input type="password" value={newPassword} onChange={e => setNewPassword(e.target.value)} required minLength={12} maxLength={128} autoComplete="new-password" /></label>
+            <label>Confirm new password<input type="password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required minLength={12} maxLength={128} autoComplete="new-password" /></label>
             <small className={passwordMessage.includes("successfully") ? "success" : ""}>{passwordMessage || "Use at least 12 characters."}</small>
             <button disabled={saving === "password"}>{saving === "password" ? "UPDATING…" : "UPDATE PASSWORD"}</button>
           </form>
         </div>
         <div className="adminPanel securityPanel">
-          <div className="panelHead"><div><p>PASSWORD RECOVERY</p><h2>Security question</h2></div><span>Used only if you forget your password</span></div>
+          <div className="panelHead"><div><p>PASSWORD RECOVERY</p><h2>Security question</h2></div><span>Fallback only; verified management email is preferred</span></div>
           <form onSubmit={saveRecoveryQuestion}>
-            <label>Security question<input type="text" value={securityQuestion} onChange={e => setSecurityQuestion(e.target.value)} placeholder="Example: What was the name of my first pet?" required minLength={8} /></label>
-            <label>Security answer<input type="password" value={securityAnswer} onChange={e => setSecurityAnswer(e.target.value)} placeholder="Enter an answer you will remember" required minLength={3} autoComplete="off" /></label>
+            <label>Current password<input type="password" value={questionPassword} onChange={e => setQuestionPassword(e.target.value)} required maxLength={512} autoComplete="current-password" /></label>
+            <label>Security question<input type="text" value={securityQuestion} onChange={e => setSecurityQuestion(e.target.value)} placeholder="Use a private prompt" required minLength={8} maxLength={200} /></label>
+            <label>Security answer<input type="password" value={securityAnswer} onChange={e => setSecurityAnswer(e.target.value)} placeholder="Use a private phrase someone cannot guess" required minLength={12} maxLength={200} autoComplete="off" /></label>
             <small className={securityMessage.includes("successfully") ? "success" : ""}>{securityMessage || "Answers are not case-sensitive."}</small>
             <button>SAVE SECURITY QUESTION</button>
           </form>
