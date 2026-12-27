@@ -32,12 +32,12 @@ async function savedPasswordHash() {
   return rows[0]?.value ? String(rows[0].value) : "";
 }
 
-export async function verifyAdminPassword(password: string) {
-  const saved = await savedPasswordHash();
+function passwordMatches(password: string, saved: string) {
+  if (!password || password.length > 512) return false;
   if (!saved) {
-    const original = process.env.ADMIN_PASSWORD || "";
-    if (!original || password.length !== original.length) return false;
-    return timingSafeEqual(Buffer.from(password), Buffer.from(original));
+    const original = Buffer.from(process.env.ADMIN_PASSWORD || "");
+    const attempt = Buffer.from(password);
+    return original.length > 0 && attempt.length === original.length && timingSafeEqual(attempt, original);
   }
   const [salt, expected] = saved.split(":");
   if (!salt || !expected) return false;
@@ -45,11 +45,13 @@ export async function verifyAdminPassword(password: string) {
   return actual.length === expected.length && timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
 }
 
-export async function setAdminPassword(password: string) {
-  await ensureAdminAuthTable();
+export async function verifyAdminPassword(password: string) {
+  return passwordMatches(password, await savedPasswordHash());
+}
+
+function encodePassword(password: string) {
   const salt = randomBytes(16).toString("hex");
-  const value = `${salt}:${scryptSync(password, salt, 64).toString("hex")}`;
-  await getSql()`INSERT INTO jd_settings (key, value, updated_at) VALUES ('admin_password_hash', ${value}, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`;
+  return `${salt}:${scryptSync(password, salt, 64).toString("hex")}`;
 }
 
 function hashRecoveryAnswer(answer: string, salt: string) {
@@ -96,17 +98,128 @@ export async function verifyRecoveryAnswer(answer: string) {
   return actual.length === expected.length && timingSafeEqual(Buffer.from(actual), Buffer.from(expected));
 }
 
-export async function adminToken() {
-  const credential = (await savedPasswordHash()) || process.env.ADMIN_PASSWORD || "";
-  return createHash("sha256").update(`jewelry-dept:${credential}`).digest("hex");
+const sessionCookie = "jd_admin";
+export const adminSessionMaxAge = 12 * 60 * 60;
+function opaqueToken() { return randomBytes(32).toString("hex"); }
+function tokenDigest(token: string) { return createHash("sha256").update(token).digest("hex"); }
+function validOpaqueToken(token: string) { return /^[a-f0-9]{64}$/.test(token); }
+let sessionTables: Promise<void> | null = null;
+
+async function ensureSessionTables() {
+  await ensureAdminTables();
+  if (!sessionTables) {
+    const sql = getSql();
+    sessionTables = sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(7302642)`,
+      sql`CREATE TABLE IF NOT EXISTS jd_admin_sessions (
+        token_hash TEXT PRIMARY KEY, credential_revision TEXT NOT NULL,
+        expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+      sql`CREATE INDEX IF NOT EXISTS jd_admin_sessions_expiry_idx ON jd_admin_sessions(expires_at)`,
+      sql`ALTER TABLE jd_password_resets ADD COLUMN IF NOT EXISTS credential_revision TEXT`,
+      sql`INSERT INTO jd_settings (key, value) VALUES ('admin_credential_revision', ${opaqueToken()}) ON CONFLICT (key) DO NOTHING`,
+    ]).then(() => undefined).catch(error => {
+      sessionTables = null;
+      throw error;
+    });
+  }
+  return sessionTables;
+}
+
+async function verifyPasswordRevision(password: string) {
+  await ensureSessionTables();
+  const [row] = await getSql()`SELECT revision.value AS revision, credential.value AS password_hash
+    FROM jd_settings AS revision LEFT JOIN jd_settings AS credential ON credential.key = 'admin_password_hash'
+    WHERE revision.key = 'admin_credential_revision'`;
+  return row?.revision && passwordMatches(password, String(row.password_hash || "")) ? String(row.revision) : null;
+}
+
+export async function startAdminSession(password: string) {
+  if (!process.env.ADMIN_PASSWORD) return null;
+  const revision = await verifyPasswordRevision(password);
+  if (!revision) return null;
+  const token = opaqueToken();
+  const rows = await getSql()`
+    WITH cleaned AS (DELETE FROM jd_admin_sessions WHERE expires_at <= NOW())
+    INSERT INTO jd_admin_sessions (token_hash, credential_revision, expires_at)
+    SELECT ${tokenDigest(token)}, value, NOW() + (${adminSessionMaxAge} * INTERVAL '1 second')
+    FROM jd_settings WHERE key = 'admin_credential_revision' AND value = ${revision}
+    RETURNING token_hash
+  `;
+  return rows.length === 1 ? token : null;
+}
+
+export async function revokeAdminSession() {
+  const token = (await cookies()).get(sessionCookie)?.value || "";
+  if (!validOpaqueToken(token)) return;
+  await ensureSessionTables();
+  await getSql()`DELETE FROM jd_admin_sessions WHERE token_hash = ${tokenDigest(token)}`;
 }
 
 export async function isAdmin() {
   if (!process.env.ADMIN_PASSWORD) return false;
-  const cookie = (await cookies()).get("jd_admin")?.value || "";
-  const expected = await adminToken();
-  if (cookie.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(cookie), Buffer.from(expected));
+  const token = (await cookies()).get(sessionCookie)?.value || "";
+  if (!validOpaqueToken(token)) return false;
+  await ensureSessionTables();
+  const rows = await getSql()`SELECT 1 FROM jd_admin_sessions AS s JOIN jd_settings AS version
+    ON version.key = 'admin_credential_revision' AND version.value = s.credential_revision
+    WHERE s.token_hash = ${tokenDigest(token)} AND s.expires_at > NOW() LIMIT 1`;
+  return rows.length === 1;
+}
+
+export async function changeAdminPassword(currentPassword: string, newPassword: string) {
+  const revision = await verifyPasswordRevision(currentPassword);
+  if (!revision) return false;
+  const rows = await getSql()`
+    WITH changed AS (
+      UPDATE jd_settings SET value = ${opaqueToken()}, updated_at = NOW()
+      WHERE key = 'admin_credential_revision' AND value = ${revision} RETURNING key
+    )
+    INSERT INTO jd_settings (key, value, updated_at)
+    SELECT 'admin_password_hash', ${encodePassword(newPassword)}, NOW() FROM changed
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+    RETURNING key
+  `;
+  return rows.length === 1;
+}
+
+export async function issuePasswordReset() {
+  await ensureSessionTables();
+  const token = opaqueToken();
+  await getSql()`
+    WITH cleaned AS (DELETE FROM jd_password_resets WHERE expires_at <= NOW() OR used_at IS NOT NULL)
+    INSERT INTO jd_password_resets (token_hash, expires_at, credential_revision)
+    SELECT ${tokenDigest(token)}, NOW() + INTERVAL '30 minutes', value
+    FROM jd_settings WHERE key = 'admin_credential_revision'
+  `;
+  return token;
+}
+
+export async function cancelPasswordReset(token: string) {
+  if (!validOpaqueToken(token)) return;
+  await ensureSessionTables();
+  await getSql()`DELETE FROM jd_password_resets WHERE token_hash = ${tokenDigest(token)}`;
+}
+
+export async function consumePasswordReset(token: string, newPassword: string) {
+  if (!validOpaqueToken(token)) return false;
+  await ensureSessionTables();
+  const rows = await getSql()`
+    WITH claimed AS (
+      UPDATE jd_password_resets SET used_at = NOW()
+      WHERE token_hash = ${tokenDigest(token)} AND used_at IS NULL AND expires_at > NOW()
+        AND credential_revision IS NOT NULL RETURNING credential_revision
+    ), changed AS (
+      UPDATE jd_settings SET value = ${opaqueToken()}, updated_at = NOW()
+      WHERE key = 'admin_credential_revision' AND value = (SELECT credential_revision FROM claimed)
+      RETURNING key
+    )
+    INSERT INTO jd_settings (key, value, updated_at)
+    SELECT 'admin_password_hash', ${encodePassword(newPassword)}, NOW() FROM changed
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+    RETURNING key
+  `;
+  return rows.length === 1;
 }
 
 let adminTablesPromise: Promise<void> | null = null;
@@ -328,4 +441,32 @@ export async function ensureAdminTables() {
   }
 
   return adminTablesPromise;
+}
+
+// Separate from the legacy catalog migration so this upgrade cannot reseed or rewrite listings.
+let fulfillmentTables: Promise<void> | null = null;
+
+export async function ensureFulfillmentTables() {
+  await ensureAdminTables();
+  if (!fulfillmentTables) {
+    const sql = getSql();
+    fulfillmentTables = sql.transaction([
+      sql`SELECT pg_advisory_xact_lock(7302641)`,
+      sql`ALTER TABLE jd_orders
+        ADD COLUMN IF NOT EXISTS shippo_rate_id TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS shippo_rate_expires_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS shippo_purchase_state TEXT NOT NULL DEFAULT '',
+        ADD COLUMN IF NOT EXISTS shippo_purchase_started_at TIMESTAMPTZ,
+        ADD COLUMN IF NOT EXISTS shippo_transaction_id TEXT NOT NULL DEFAULT ''`,
+      sql`CREATE TABLE IF NOT EXISTS jd_stripe_fraud_events (
+        event_id TEXT PRIMARY KEY,
+        order_id INTEGER NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`,
+    ]).then(() => undefined).catch(error => {
+      fulfillmentTables = null;
+      throw error;
+    });
+  }
+  return fulfillmentTables;
 }

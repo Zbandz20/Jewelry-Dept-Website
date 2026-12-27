@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "crypto";
-import { ensureAdminTables, getSql } from "@/lib/admin";
+import { ensureAdminTables, ensureFulfillmentTables, getSql } from "@/lib/admin";
 import { escapeHtml, ownerEmail, sendTransactionalEmail } from "@/lib/email";
 import { assessOrderFraud } from "@/lib/fraud";
 import { markCheckoutReservation, releaseCheckoutReservation } from "@/lib/inventory";
@@ -29,18 +29,25 @@ export async function POST(request: Request) {
   if (!verifiedLive && !verifiedTest) {
     return new Response("Invalid signature", { status: 400 });
   }
-  const event = JSON.parse(payload);
-  const testEvent = verifiedTest && !event.livemode;
+  let event;
+  try { event = JSON.parse(payload); }
+  catch { return Response.json({ error: "Invalid webhook payload." }, { status: 400 }); }
+  if (!event || typeof event.livemode !== "boolean" || (event.livemode ? !verifiedLive : !verifiedTest) || (liveWebhookSecret && liveWebhookSecret === testWebhookSecret)) {
+    return Response.json({ error: "Webhook mode does not match its configuration." }, { status: 400 });
+  }
+  const testEvent = !event.livemode;
 
   if (testEvent && !["checkout.session.completed", "checkout.session.async_payment_succeeded"].includes(event.type)) {
     return Response.json({ received: true });
   }
 
   if (["radar.early_fraud_warning.created", "charge.dispute.created", "review.opened"].includes(event.type)) {
-    await ensureAdminTables();
-    const sql = getSql();
     const chargeId = stripeObjectId(event.data?.object?.charge);
     if (!chargeId) return Response.json({ received: true });
+    const eventId = stripeObjectId(event.id);
+    if (!eventId) return Response.json({ error: "Missing webhook event ID." }, { status: 400 });
+    await ensureFulfillmentTables();
+    const sql = getSql();
 
     const isDispute = event.type === "charge.dispute.created";
     const isRadarReview = event.type === "review.opened";
@@ -49,18 +56,37 @@ export async function POST(request: Request) {
       : isRadarReview
         ? "Stripe Radar opened a manual review after payment."
         : "Stripe issued an early fraud warning after payment.";
-    const [order] = await sql`
-      UPDATE jd_orders SET
-        fraud_risk_level = CASE WHEN fraud_risk_level = 'highest' THEN 'highest' ELSE ${isRadarReview ? "elevated" : "highest"} END,
-        fraud_risk_score = GREATEST(COALESCE(fraud_risk_score, 0), ${isRadarReview ? 65 : 100}),
-        fraud_signals = COALESCE(fraud_signals, '[]'::jsonb) || jsonb_build_array(${signal}),
-        fraud_review_status = ${isDispute ? "disputed" : "pending"},
-        fulfillment_hold = TRUE,
-        status = ${isDispute ? "disputed" : "review_required"}
-      WHERE stripe_charge_id = ${chargeId}
-      RETURNING id, customer_name, customer_email, total
+    const [outcome] = await sql`
+      WITH target AS (
+        SELECT id FROM jd_orders WHERE stripe_charge_id = ${chargeId} AND test_order = FALSE
+        ORDER BY id LIMIT 1 FOR UPDATE
+      ), accepted AS (
+        INSERT INTO jd_stripe_fraud_events (event_id, order_id)
+        SELECT ${eventId}, id FROM target ON CONFLICT (event_id) DO NOTHING RETURNING order_id
+      ), updated AS (
+        UPDATE jd_orders AS o SET
+          fraud_risk_level = CASE WHEN o.fraud_risk_level = 'highest' THEN 'highest' ELSE ${isRadarReview ? "elevated" : "highest"} END,
+          fraud_risk_score = GREATEST(COALESCE(o.fraud_risk_score, 0), ${isRadarReview ? 65 : 100}),
+          fraud_signals = CASE WHEN COALESCE(o.fraud_signals, '[]'::jsonb) ? ${signal} THEN o.fraud_signals
+            ELSE COALESCE(o.fraud_signals, '[]'::jsonb) || jsonb_build_array(${signal}::text) END,
+          fraud_review_status = CASE
+            WHEN ${isDispute} OR o.fraud_review_status = 'disputed' OR o.status = 'disputed' THEN 'disputed'
+            WHEN o.fraud_review_status = 'rejected' OR o.status = 'fraud_rejected' THEN 'rejected'
+            ELSE 'pending' END,
+          fulfillment_hold = TRUE,
+          status = CASE
+            WHEN o.status IN ('cancelled', 'refunded') THEN o.status
+            WHEN ${isDispute} OR o.fraud_review_status = 'disputed' OR o.status = 'disputed' THEN 'disputed'
+            WHEN o.fraud_review_status = 'rejected' OR o.status = 'fraud_rejected' THEN 'fraud_rejected'
+            ELSE 'review_required' END
+        FROM accepted WHERE o.id = accepted.order_id
+        RETURNING o.id, o.customer_name, o.customer_email, o.total
+      )
+      SELECT EXISTS (SELECT 1 FROM target) AS order_found, (SELECT row_to_json(updated) FROM updated) AS updated_order
     `;
-    if (!order) return Response.json({ error: "Order is not recorded yet; retry this event." }, { status: 409 });
+    if (!outcome?.order_found) return Response.json({ error: "Order is not recorded yet; retry this event." }, { status: 409 });
+    const order = outcome.updated_order;
+    if (!order) return Response.json({ received: true });
 
     const admin = ownerEmail();
     if (admin) {
@@ -69,7 +95,8 @@ export async function POST(request: Request) {
         to: admin,
         subject: `URGENT: fraud alert for Jewelry Dept. order #${order.id}`,
         html: `<div style="font-family:Arial,sans-serif;color:#111"><h1>Do not ship order #${order.id}</h1><p><strong>${escapeHtml(signal)}</strong></p><p>Customer: ${escapeHtml(order.customer_name)} · ${escapeHtml(order.customer_email)}</p><p>Total: ${escapeHtml(total)}</p><p>The order is locked from shipping. Review the payment in Stripe and the Jewelry Dept. management dashboard before taking action.</p></div>`,
-      });
+      }).then(result => { if (!result.sent) console.warn("Stripe fraud alert email was not sent."); })
+        .catch(() => console.warn("Stripe fraud alert email was not sent."));
     }
     return Response.json({ received: true });
   }

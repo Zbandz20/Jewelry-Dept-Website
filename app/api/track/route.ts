@@ -1,16 +1,19 @@
-import { ensureAdminTables, getSql } from "@/lib/admin";
+import { getSql } from "@/lib/admin";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 
 const allowedEvents = new Set(["product_view", "add_to_cart", "checkout_start", "newsletter_signup", "custom_request"]);
 
 export async function POST(request: Request) {
-  const body = await request.json();
+  const body = await request.json().catch(() => null);
+  if (!body || typeof body !== "object") return Response.json({ ok: false }, { status: 400 });
   const sessionId = String(body.sessionId || "");
   if (!sessionId || sessionId.length > 100) return Response.json({ ok: false }, { status: 400 });
 
   const eventName = String(body.eventName || "");
   if (eventName && !allowedEvents.has(eventName)) return Response.json({ error: "Unknown event." }, { status: 400 });
 
-  await ensureAdminTables();
+  const limit = await checkRateLimit(request, "storefront-track", 120, 60);
+  if (!limit.allowed) return rateLimitResponse(limit.retryAfter);
   const sql = getSql();
   if (!eventName) {
     await sql`INSERT INTO jd_visits (session_id) VALUES (${sessionId})`;

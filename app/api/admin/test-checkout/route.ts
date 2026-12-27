@@ -1,7 +1,9 @@
 import { randomUUID } from "crypto";
 import { isAdmin } from "@/lib/admin";
+import { isSameOriginAdminRequest } from "@/lib/admin-origin";
 
 export async function POST(request: Request) {
+  if (!isSameOriginAdminRequest(request)) return Response.json({ error: "Invalid request origin." }, { status: 403 });
   if (!(await isAdmin())) return Response.json({ error: "Unauthorized" }, { status: 401 });
 
   const secret = process.env.STRIPE_TEST_SECRET_KEY || "";
