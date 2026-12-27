@@ -313,7 +313,13 @@ export default function AdminPhotos() {
     <main className="adminShell">
       <aside>
         <div className="adminBrand"><span className="adminFlag"><i></i><i></i><i></i></span><b>JEWELRY<br />DEPT.</b></div>
-        <nav>{["overview", "inventory", "photos", "orders", "custom requests", "checkout", "security"].map((item) => <button className={tab === item ? "active" : ""} onClick={() => setTab(item)} key={item}>{item}</button>)}</nav>
+        <nav aria-label="Dashboard sections">
+          {["overview", "inventory", "photos", "orders", "custom requests", "checkout", "security"].map((item) => (
+            <button type="button" aria-pressed={tab === item} className={tab === item ? "active" : ""} onClick={() => setTab(item)} key={item}>
+              {item}
+            </button>
+          ))}
+        </nav>
         <a href="/" target="_blank">VIEW STOREFRONT ↗</a>
         <button className="adminSignOut" disabled={saving === "logout"} onClick={signOut}>{saving === "logout" ? "SIGNING OUT…" : "SIGN OUT"}</button>
       </aside>

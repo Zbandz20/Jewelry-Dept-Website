@@ -3,3 +3,49 @@
 .addressReview{margin-top:16px;padding:15px;border:1px solid #292929;background:#111}.addressReviewHead{display:flex;align-items:center;justify-content:space-between;gap:12px}.addressReviewHead>b{color:#888;font-size:8px;letter-spacing:.14em}.addressStatus{padding:5px 7px;border:1px solid #414141;color:#aaa;font-size:7px;letter-spacing:.12em;text-transform:uppercase}.address-match{border-color:#24593c;background:#0d2117;color:#71d39d}.address-mismatch,.address-incomplete{border-color:#805522;background:#2a1c0c;color:#f4c272}.addressColumns{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin-top:13px}.addressColumns>div{display:grid;align-content:start;gap:3px;color:#aaa;font-size:10px;line-height:1.35}.addressColumns strong{margin-bottom:4px;color:#eee;font-size:8px;letter-spacing:.12em}
 @media(max-width:1200px){.metricGrid{grid-template-columns:repeat(3,1fr)}}
 @media(max-width:760px){.fraudNotice{grid-template-columns:1fr}.orderReviewHead{display:grid}.orderValue{justify-items:start}.orderMeta{display:grid;gap:8px}.addressColumns{grid-template-columns:1fr}.orderActions{justify-content:flex-start}.fraudDecisionButtons{display:grid;width:100%}.fraudDecisionButtons button{width:100%}}
+
+@media (max-width: 900px) {
+  .adminShell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .adminShell aside nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 6px;
+    margin-top: 18px;
+    overflow: visible;
+  }
+
+  .adminShell aside nav button {
+    min-width: 0;
+    min-height: 44px;
+    padding: 5px 4px;
+    border: 1px solid #3a3631;
+    border-radius: 6px;
+    background: #151515;
+    color: #d5ccbe;
+    font-size: 12px;
+    line-height: 1.15;
+    letter-spacing: normal;
+    text-align: center;
+    text-transform: capitalize;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .adminShell aside nav button.active {
+    background: #2b241a;
+  }
+
+  .adminShell aside nav button:focus-visible {
+    outline: 2px solid var(--gold);
+    outline-offset: 1px;
+  }
+}
+
+@media (min-width: 700px) and (max-width: 900px) {
+  .adminShell aside nav {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+}
