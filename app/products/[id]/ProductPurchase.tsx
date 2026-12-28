@@ -73,6 +73,9 @@ export default function ProductPurchase({
               ? "OPENING SECURE CHECKOUT…"
               : "BUY THIS PIECE →"}
       </button>
+      <div className="productShippingNote">
+        Standard shipping: $9.95 on merchandise totals up to $100, free over $100. <Link href="/policies/shipping">Shipping details</Link>
+      </div>
       <Link className="productContinue" href="/#pieces">CONTINUE SHOPPING</Link>
       {message && <p role="status">{message}</p>}
     </div>

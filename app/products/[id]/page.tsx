@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { cache } from "react";
 import { ensureAdminTables, getCheckoutEnabled, getSql } from "@/lib/admin";
+import { getProductSpecs } from "@/lib/product-specs";
 import ProductPurchase from "./ProductPurchase";
 
 type Product = { id: number; name: string; sku: string; price: number; inventory: number; image_url: string; description: string };
@@ -54,6 +55,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   const product = await productById(Number((await params).id));
   if (!product) notFound();
   const checkoutEnabled = await getCheckoutEnabled();
+  const specs = getProductSpecs(product);
   const productStructuredData = {
     "@context": "https://schema.org",
     "@type": "Product",
@@ -62,7 +64,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
     image: product.image_url ? [product.image_url] : [],
     sku: product.sku || `JD-${product.id}`,
     brand: { "@type": "Brand", name: "Jewelry Dept." },
-    material: "Solid 925 sterling silver",
+    ...(specs.metal ? { material: specs.metal } : {}),
     offers: {
       "@type": "Offer",
       priceCurrency: "USD",
@@ -73,7 +75,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
   };
   return (
     <main className="productPage">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(productStructuredData) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(productStructuredData).replace(/</g, "\\u003c") }} />
       <nav className="simpleNav"><Link href="/">JEWELRY DEPT.</Link><Link href="/#pieces">BACK TO SHOP</Link></nav>
       <section className="productDetail">
         <div className="productDetailImage"><img src={product.image_url || "/images/cuban.jpg"} alt={product.name} fetchPriority="high" decoding="async" /></div>
@@ -82,13 +84,16 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
           <h1>{product.name}</h1>
           <p className="productPrice">${product.price.toLocaleString()}</p>
           <p className="productDescription">{product.description || "Hand-finished by Jewelry Dept."}</p>
-          <div className="detailBadges"><span>SOLID 925 STERLING SILVER</span><span>MOISSANITE STONES</span></div>
+          {(specs.metal || specs.stone) && <div className="detailBadges">
+            {specs.metal && <span>{specs.metal}</span>}
+            {specs.stone && <span>{specs.stone}</span>}
+          </div>}
           <div className={product.inventory > 0 ? "stockStatus available" : "stockStatus"}>{product.inventory > 0 ? `${product.inventory} ready to ship` : "Currently sold out"}</div>
           <ProductPurchase id={product.id} price={product.price} inventory={product.inventory} checkoutEnabled={checkoutEnabled} />
           <dl className="productFacts">
-            <div><dt>Materials</dt><dd>Solid 925 sterling silver and moissanite</dd></div>
+            {specs.size && <div><dt>Size</dt><dd>{specs.size}</dd></div>}
+            {specs.length && <div><dt>Length</dt><dd>{specs.length}</dd></div>}
             <div><dt>Authenticity</dt><dd>Inspected by Jewelry Dept.</dd></div>
-            <div><dt>Shipping</dt><dd>{product.price > 100 ? "Free standard shipping" : "$9.95 standard shipping"}</dd></div>
             <div><dt>Returns</dt><dd><Link href="/policies/returns" style={{ textDecoration: "underline", textUnderlineOffset: "3px" }}>View return eligibility and instructions</Link></dd></div>
           </dl>
           <section className="careCard"><h2>Care instructions</h2><p>Store separately in a dry pouch. Avoid chlorine, harsh chemicals, and abrasive cleaners. Wipe gently with a soft jewelry cloth after wear.</p></section>

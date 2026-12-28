@@ -1,5 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { parseBagPurchase, type BagPurchaseItem } from "@/lib/storefront-bag";
+import { readPaidBagCart, hasVerifiedPayment } from "./verified-payment";
+import ReconcilePaidBag from "./ReconcilePaidBag";
 
 export const dynamic = "force-dynamic";
 
@@ -12,28 +15,37 @@ type CheckoutSuccessProps = {
   searchParams: Promise<{ session_id?: string | string[] }>;
 };
 
-async function hasVerifiedPayment(rawSessionId: string | string[] | undefined) {
+type PaymentResult = {
+  verified: boolean;
+  bagPurchase: { sessionId: string; purchased: BagPurchaseItem[] } | null;
+};
+
+async function verifyPayment(rawSessionId: string | string[] | undefined): Promise<PaymentResult> {
   const sessionId = Array.isArray(rawSessionId) ? rawSessionId[0] : rawSessionId;
   const secret = process.env.STRIPE_SECRET_KEY || "";
-  if (!secret || !sessionId || !/^cs_(?:test_|live_)?[A-Za-z0-9_]+$/.test(sessionId)) return false;
+  const unverified = { verified: false, bagPurchase: null };
+  if (!secret || !sessionId || !/^cs_(?:test_|live_)?[A-Za-z0-9_]+$/.test(sessionId)) return unverified;
 
   try {
     const response = await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
       headers: { Authorization: `Bearer ${secret}` },
       cache: "no-store",
     });
-    if (!response.ok) return false;
-    const session = await response.json();
-    return session.status === "complete" && ["paid", "no_payment_required"].includes(session.payment_status);
+    if (!response.ok) return unverified;
+    const session: unknown = await response.json();
+    const verified = hasVerifiedPayment(session);
+    const purchased = parseBagPurchase(readPaidBagCart(session, sessionId));
+    return { verified, bagPurchase: purchased ? { sessionId, purchased } : null };
   } catch {
-    return false;
+    return unverified;
   }
 }
 
 export default async function CheckoutSuccess({ searchParams }: CheckoutSuccessProps) {
-  const verified = await hasVerifiedPayment((await searchParams).session_id);
+  const { verified, bagPurchase } = await verifyPayment((await searchParams).session_id);
   return (
     <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", background: "#090909", color: "#ece8df", padding: 24, textAlign: "center" }}>
+      {bagPurchase && <ReconcilePaidBag sessionId={bagPurchase.sessionId} purchased={bagPurchase.purchased} />}
       <div>
         <p style={{ color: "#80c8f4", letterSpacing: ".2em", fontSize: 11 }}>JEWELRY DEPT.</p>
         <h1 style={{ fontFamily: "Georgia, serif", fontWeight: 400, fontSize: "clamp(44px,8vw,86px)", margin: "20px 0" }}>

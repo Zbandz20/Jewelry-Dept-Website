@@ -1352,3 +1352,30 @@ footer { order:10; }
 @media(prefers-reduced-motion:reduce) {
   .skeletonBlock,.skeletonLine { animation:none; }
 }
+
+.metalQuotes article > .marketQuoteUnit {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:4px 8px;
+  color:#aebbc2;
+  font-size:9px;
+  line-height:1.4;
+  letter-spacing:.08em;
+}
+.marketQuoteUnit span { font-weight:700; }
+.featured .assurances a {
+  color:inherit;
+  text-decoration:underline;
+  text-underline-offset:3px;
+}
+.productShippingNote {
+  color:#bfcbd2;
+  font-size:12px;
+  line-height:1.55;
+}
+.productShippingNote a {
+  color:inherit;
+  text-decoration:underline;
+  text-underline-offset:3px;
+}

@@ -1,5 +1,6 @@
 import { ensureAdminTables, getSql } from "@/lib/admin";
 import { escapeHtml, ownerEmail, sendTransactionalEmail } from "@/lib/email";
+import { marketQuoteTimestamp } from "@/lib/metal-quotes";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -25,13 +26,13 @@ async function metalSpot(symbol: MetalSymbol) {
     const result = await response.json();
     const price = Number(result.price);
     if (!Number.isFinite(price) || price < minimum) throw new Error("invalid market price");
+    const freshness = marketQuoteTimestamp(result.updatedAt, Date.now());
     return {
       symbol,
       price,
       pricePerGram: price / TROY_OUNCE_GRAMS,
       source: "Gold API",
-      live: true,
-      updatedAt: String(result.updatedAt || new Date().toISOString()),
+      ...freshness,
     };
   } catch {
     return {
@@ -40,7 +41,7 @@ async function metalSpot(symbol: MetalSymbol) {
       pricePerGram: fallback / TROY_OUNCE_GRAMS,
       source: "Protected fallback",
       live: false,
-      updatedAt: new Date().toISOString(),
+      updatedAt: null,
     };
   }
 }

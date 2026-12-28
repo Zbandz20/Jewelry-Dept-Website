@@ -2,11 +2,12 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
+import { marketQuoteDisplay, type MetalQuote } from "@/lib/metal-quotes";
+import { getProductSpecs } from "@/lib/product-specs";
 import { qualifiesForFreeStandardShipping } from "@/lib/shipping-policy";
-import { emptyBagSnapshot, fitBagToStock, getBagSnapshot, maxBagProducts, maxBagQuantity, readBag, saveBag, subscribeToBag } from "@/lib/storefront-bag";
+import { captureBagForCheckout, emptyBagSnapshot, fitBagToStock, getBagSnapshot, maxBagProducts, maxBagQuantity, readBag, rememberBagCheckout, saveBag, subscribeToBag } from "@/lib/storefront-bag";
 
 type Product = { id: number; name: string; description: string; price: number; inventory: number; image_url: string };
-type MetalQuote = { price?: number; pricePerGram?: number; live?: boolean; updatedAt?: string };
 type GoldPricing = {
   market?: MetalQuote;
   metals?: { gold?: MetalQuote; silver?: MetalQuote };
@@ -29,9 +30,9 @@ function productCategory(name: string) {
   return "ALL";
 }
 
-function productSpec(name: string) {
-  const width = name.match(/\b\d+(?:\.\d+)?mm\b/i)?.[0]?.toUpperCase();
-  return ["SOLID 925 SILVER", "MOISSANITE", width].filter(Boolean).join(" · ");
+function productSpec(product: Product) {
+  const { metal, stone, size, length } = getProductSpecs(product);
+  return [metal, stone, size, length].filter(Boolean).join(" · ") || "VIEW PIECE DETAILS";
 }
 function trackStoreEvent(eventName: "product_view" | "add_to_cart" | "checkout_start" | "newsletter_signup" | "custom_request", productId?: number, amount?: number) {
   let sessionId = "";
@@ -59,6 +60,7 @@ export default function Home() {
   const [products, setProducts] = useState<Product[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [goldPricing, setGoldPricing] = useState<GoldPricing | null>(null);
+  const [metalRefreshFailed, setMetalRefreshFailed] = useState(false);
   const [customForm, setCustomForm] = useState({ name: "", email: "", phone: "", description: "", karat: "14K", grams: "", stone: "Moissanite", complexity: "detailed" });
   const [customBusy, setCustomBusy] = useState(false);
   const [customMessage, setCustomMessage] = useState("");
@@ -78,6 +80,7 @@ export default function Home() {
   const cartTotal = cartSubtotalCents / 100;
   const freeShipping = qualifiesForFreeStandardShipping(cartSubtotalCents);
   const featuredProduct = products[0] || fallbackProducts[0];
+  const featuredSpecs = getProductSpecs(featuredProduct);
   const visibleProducts = products
     .filter(product => shopCategory === "ALL" || productCategory(product.name) === shopCategory)
     .filter(product => !availableOnly || product.inventory > 0)
@@ -117,10 +120,16 @@ export default function Home() {
       if (!sessionId) { sessionId = crypto.randomUUID(); sessionStorage.setItem(storageKey, sessionId); }
       fetch("/api/track", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId }) }).catch(() => {});
     } catch { /* Analytics must not block shopping or load of the metals feed. */ }
-    const refreshMetals = () => fetch("/api/custom-quote")
-      .then(response => response.ok ? response.json() : null)
-      .then(result => { if (result) setGoldPricing(result); })
-      .catch(() => {});
+    const refreshMetals = async () => {
+      try {
+        const response = await fetch("/api/custom-quote");
+        if (!response.ok) throw new Error("Market feed unavailable");
+        setGoldPricing(await response.json());
+        setMetalRefreshFailed(false);
+      } catch {
+        setMetalRefreshFailed(true);
+      }
+    };
     refreshMetals();
     const metalTimer = window.setInterval(refreshMetals, 300_000);
     return () => window.clearInterval(metalTimer);
@@ -139,8 +148,11 @@ export default function Home() {
     if (checkoutBusy) return;
     setCheckoutError("");
     if (!checkoutEnabled) return setCheckoutError("Checkout is opening soon.");
+    const captured = captureBagForCheckout();
+    const currentItems = fitBagToStock(readBag(captured.snapshot), products);
+    if (!currentItems.length) return setCheckoutError("Your bag is empty.");
     trackStoreEvent("checkout_start", undefined, cartTotal);
-    const counts = cartItems.reduce<Record<number, number>>((all, id) => ({ ...all, [id]: (all[id] || 0) + 1 }), {});
+    const counts = currentItems.reduce<Record<number, number>>((all, id) => ({ ...all, [id]: (all[id] || 0) + 1 }), {});
     setCheckoutBusy(true);
     try {
       const response = await fetch("/api/checkout", {
@@ -149,6 +161,7 @@ export default function Home() {
       });
       const result = await response.json();
       if (!response.ok || typeof result.url !== "string" || !result.url.startsWith("https://")) return setCheckoutError(result.error || "Checkout could not start.");
+      rememberBagCheckout(result.sessionId, captured);
       window.location.assign(result.url);
     } catch {
       setCheckoutError("Checkout could not connect. Your bag is saved; please try again.");
@@ -208,11 +221,8 @@ export default function Home() {
       ? price.toLocaleString("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits })
       : "—";
   };
-  const marketUpdated = goldMarket?.updatedAt || silverMarket?.updatedAt;
-  const marketUpdatedDate = marketUpdated ? new Date(marketUpdated) : null;
-  const marketUpdatedLabel = marketUpdatedDate && !Number.isNaN(marketUpdatedDate.getTime())
-    ? marketUpdatedDate.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    : "Loading current market";
+  const goldQuoteDisplay = marketQuoteDisplay(goldMarket, metalRefreshFailed);
+  const silverQuoteDisplay = marketQuoteDisplay(silverMarket, metalRefreshFailed);
 
   function toggleMenu() {
     const willOpen = !menu;
@@ -277,18 +287,21 @@ export default function Home() {
           </p>
           <h2>{catalogLoading ? "Loading the latest drop…" : featuredProduct.name}</h2>
           <p>{catalogLoading ? "Checking current inventory and pricing." : featuredProduct.description || "Hand-finished jewelry, made to stand out."}</p>
-          <div className="inventoryMaterial"><b>SOLID 925 STERLING SILVER</b><span>MOISSANITE STONES</span></div>
+          {!catalogLoading && (featuredSpecs.metal || featuredSpecs.stone) && <div className="inventoryMaterial">
+            {featuredSpecs.metal && <b>{featuredSpecs.metal}</b>}
+            {featuredSpecs.stone && <span>{featuredSpecs.stone}</span>}
+          </div>}
           <div className="buyRow">
             <div><small>FROM</small><strong>{catalogLoading ? "—" : "$" + featuredProduct.price.toLocaleString()}</strong></div>
             <button disabled={catalogLoading || bagButtonLabel(featuredProduct) !== "ADD TO BAG"} onClick={() => addToBag(featuredProduct)}>{catalogLoading ? "LOADING INVENTORY…" : bagButtonLabel(featuredProduct)}</button>
           </div>
-          <div className="assurances"><span>✓ CERTIFIED STONES</span><span>✓ HAND-SET QUALITY</span></div>
+          {!catalogLoading && products.length > 0 && <div className="assurances"><Link href={`/products/${featuredProduct.id}`}>VIEW PIECE DETAILS →</Link></div>}
         </div>
       </section>
 
       <section className="trustStrip" aria-label="Shopping benefits">
         <span>FREE SHIPPING OVER $100</span>
-        <span>CERTIFIED STONES</span>
+        <span>CUSTOM GOLD BY REQUEST</span>
         <Link href="/reviews">★ 4.9 FACEBOOK RATING</Link>
       </section>
 
@@ -318,7 +331,7 @@ export default function Home() {
                 <span>{product.inventory > 0 ? `${product.inventory} AVAILABLE` : "SOLD OUT"}</span>
               </Link>
               <div className="cardTop"><h3><Link href={`/products/${product.id}`}>{product.name}</Link></h3><strong>${product.price.toLocaleString()}</strong></div>
-              <p className="cardSpec">{productSpec(product.name)}</p>
+              <p className="cardSpec">{productSpec(product)}</p>
               <button aria-label={bagButtonLabel(product) === "ADD TO BAG" ? `Add ${product.name} to bag` : `${product.name}: ${bagButtonLabel(product).toLowerCase()}`} disabled={bagButtonLabel(product) !== "ADD TO BAG"} onClick={() => addToBag(product)}>{bagButtonLabel(product)} {bagButtonLabel(product) === "ADD TO BAG" && <span>→</span>}</button>
             </article>
           ))}
@@ -329,7 +342,7 @@ export default function Home() {
       <section className="manifesto">
         <span>01 / FEEL</span>
         <h1>You don’t wear it to be seen.<br />You wear it so they <em>never forget.</em></h1>
-        <p>Every piece leaves the bench certified, hand-set, and cut to throw light across a room. This isn’t jewelry that whispers. It announces.</p>
+        <p>Shop the collection or work with us on a custom design. This isn’t jewelry that whispers. It announces.</p>
       </section>
 
       <section className="proof" id="proof">
@@ -371,8 +384,8 @@ export default function Home() {
         <div className="customIntro">
           <p className="eyebrow">05 / CUSTOM GOLD DEPT.</p>
           <h2>Your idea.<br /><em>Priced responsibly.</em></h2>
-          <p>Custom gold requests use the current gold market, karat purity, estimated finished weight, a 15% sourcing and casting allowance, and craftsmanship. This is an estimate only—no payment is taken before approval.</p>
-          <div className="marketPrice"><span>GOLD MARKET</span><b>{spot ? "$" + spot.toLocaleString(undefined, { maximumFractionDigits: 2 }) + " / TROY OZ" : "LOADING…"}</b><small>{goldPricing ? "Updated " + marketUpdatedLabel : "Loading current market"}</small></div>
+          <p>Custom gold requests use a gold price reference, karat purity, estimated finished weight, a 15% sourcing and casting allowance, and craftsmanship. This is an estimate only—no payment is taken before approval.</p>
+          <div className="marketPrice"><span>GOLD MARKET</span><b>{spot > 0 ? formatMarketPrice(spot) + " / TROY OZ" : "—"}</b><small>{goldQuoteDisplay.detail}</small></div>
           <div className="steps"><div><b>01</b><span>Submit design and estimated weight</span></div><div><b>02</b><span>Management verifies and approves</span></div><div><b>03</b><span>Final quote and payment terms</span></div></div>
         </div>
         <form className="customQuoteForm" onSubmit={submitCustomRequest}>
@@ -392,23 +405,21 @@ export default function Home() {
 
       <section className="metalMarket" aria-labelledby="metal-market-heading">
         <div className="metalMarketIntro">
-          <p className="eyebrow">CURRENT METALS · USD</p>
+          <p className="eyebrow">METAL PRICES · USD</p>
           <h2 id="metal-market-heading">Gold &amp; silver<br /><em>market reference.</em></h2>
-          <p>Spot prices update automatically about every five minutes. Finished jewelry pricing also includes purity, weight, sourcing, casting, stone setting, craftsmanship, taxes, and shipping.</p>
-          <span>UPDATED {marketUpdatedLabel.toUpperCase()}</span>
+          <p>We check for new quotes about every five minutes. Estimates and last quotes are not live prices. Finished jewelry pricing also includes purity, weight, sourcing, casting, stone setting, craftsmanship, taxes, and shipping.</p>
         </div>
         <div className="metalQuotes" aria-live="polite">
           <article className="goldQuote">
             <div><span className="metalSymbol">AU</span><p>GOLD <small>XAU</small></p></div>
             <strong>{formatMarketPrice(goldMarket?.price)}</strong>
-            <p>PER TROY OUNCE</p>
+            <p className="marketQuoteUnit">PER TROY OUNCE <span className={goldQuoteDisplay.live ? "marketLive" : "marketReference"}>{goldQuoteDisplay.label}</span></p>
             <div className="metalQuoteFoot"><div className="goldKaratPrices" aria-label="Gold market value per gram by karat"><b>24K {formatMarketPrice(goldPerGram)} / G</b><b>14K {formatMarketPrice(gold14KPerGram)} / G</b><b>10K {formatMarketPrice(gold10KPerGram)} / G</b></div></div>
           </article>
           <article className="silverQuote">
             <div><span className="metalSymbol">AG</span><p>SILVER <small>XAG</small></p></div>
             <strong>{formatMarketPrice(silverMarket?.price)}</strong>
-            <p>PER TROY OUNCE</p>
-            <div className="metalQuoteFoot"><b>{formatMarketPrice(silverMarket?.pricePerGram)} / GRAM</b><span className={silverMarket?.live ? "marketLive" : "marketReference"}>{silverMarket?.live ? "LIVE" : "REFERENCE"}</span></div>
+            <p className="marketQuoteUnit">PER TROY OUNCE <span className={silverQuoteDisplay.live ? "marketLive" : "marketReference"}>{silverQuoteDisplay.label}</span></p>
           </article>
         </div>
       </section>
@@ -448,9 +459,9 @@ export default function Home() {
 
       <footer>
         <Logo />
-        <p>Fire without compromise.<br />Solid gold. Certified stones. Set by hand.</p>
+        <p>Fire without compromise.<br />Sterling silver jewelry. Custom gold by request.</p>
         <div className="footerLinks"><a href="#pieces">SHOP</a><a href="#custom">CUSTOM</a><a href="mailto:hello@jewelrydept.co">CONTACT</a></div>
-        <div className="footerPolicies"><Link href="/faq">FAQ</Link><Link href="/policies/shipping">SHIPPING</Link><Link href="/policies/returns">RETURNS</Link><Link href="/policies/privacy">PRIVACY</Link></div>
+        <div className="footerPolicies"><Link href="/faq">FAQ</Link><Link href="/policies/shipping">SHIPPING</Link><Link href="/policies/returns">RETURNS</Link><Link href="/policies/privacy">PRIVACY</Link><Link href="/policies/terms">TERMS</Link></div>
         <small>© 2026 JEWELRY DEPT. · ALL RIGHTS RESERVED</small>
       </footer>
     </main>

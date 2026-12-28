@@ -107,7 +107,7 @@ export async function POST(request: Request) {
       session.expires_at ? new Date(Number(session.expires_at) * 1000) : expiresAt,
     );
     if (!attached) throw new Error("Checkout reservation could not be finalized.");
-    return Response.json({ url: session.url });
+    return Response.json({ url: session.url, sessionId });
   } catch (error) {
     if (sessionId) {
       await fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {
