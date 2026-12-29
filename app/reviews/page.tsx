@@ -22,7 +22,7 @@ export default function ReviewsPage() {
       <nav className="simpleNav" aria-label="Reviews navigation">
         <Link href="/">← HOME</Link>
         <Logo />
-        <Link href="/#pieces">SHOP ALL</Link>
+        <Link href="/shop">SHOP ALL</Link>
       </nav>
 
       <section className="marketplaceReviews" id="reviews">
@@ -71,7 +71,7 @@ export default function ReviewsPage() {
       <footer>
         <Logo />
         <p>Fire without compromise.<br />Solid gold. Certified stones. Set by hand.</p>
-        <div className="footerLinks"><Link href="/#pieces">SHOP</Link><Link href="/#custom">CUSTOM</Link><a href="mailto:hello@jewelrydept.co">CONTACT</a></div>
+        <div className="footerLinks"><Link href="/shop">SHOP</Link><Link href="/custom">CUSTOM</Link><a href="mailto:hello@jewelrydept.co">CONTACT</a></div>
         <div className="footerPolicies"><Link href="/faq">FAQ</Link><Link href="/policies/shipping">SHIPPING</Link><Link href="/policies/returns">RETURNS</Link><Link href="/policies/privacy">PRIVACY</Link><Link href="/policies/terms">TERMS</Link></div>
         <small>© 2026 JEWELRY DEPT. · ALL RIGHTS RESERVED</small>
       </footer>

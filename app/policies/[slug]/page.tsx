@@ -67,7 +67,7 @@ export default async function PolicyPage({ params }: { params: Promise<{ slug: s
   if (!policy) notFound();
   return (
     <main className="policyPage">
-      <nav className="simpleNav"><Link href="/">JEWELRY DEPT.</Link><Link href="/#pieces">SHOP</Link></nav>
+      <nav className="simpleNav"><Link href="/">JEWELRY DEPT.</Link><Link href="/shop">SHOP</Link></nav>
       <article>
         <p className="eyebrow">CUSTOMER CARE</p>
         <h1>{policy.title}</h1>

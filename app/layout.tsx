@@ -5,7 +5,7 @@ import "./storefront-fixes.css";
 export const metadata: Metadata = {
   metadataBase: new URL("https://jewelrydept.co"),
   title: "Jewelry Dept. — Fire Without Compromise",
-  description: "Moissanite, lab-grown and natural diamonds set in solid 10k–24k gold. Made to order and set by hand.",
+  description: "Shop Jewelry Dept.’s sterling silver collection or request a custom gold piece with your choice of stone.",
   icons: {
     icon: [{ url: "/images/jewelry-dept-shopify-logo-transparent.png", type: "image/png" }],
     apple: [{ url: "/images/jewelry-dept-shopify-logo-transparent.png", type: "image/png" }],
@@ -13,7 +13,7 @@ export const metadata: Metadata = {
   alternates: { canonical: "/" },
   openGraph: {
     title: "Jewelry Dept. — Fire Without Compromise",
-    description: "Solid gold. Certified stones. Set by hand.",
+    description: "Shop sterling silver jewelry or request a custom gold piece.",
     type: "website",
     url: "/",
     siteName: "Jewelry Dept.",
@@ -27,7 +27,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "Jewelry Dept. — Fire Without Compromise",
-    description: "Solid gold. Certified stones. Set by hand.",
+    description: "Shop sterling silver jewelry or request a custom gold piece.",
     images: ["/og.jpg"],
   },
 };
